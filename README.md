@@ -1,160 +1,127 @@
-# DevOps Engineer Homework — Notes
+# DevOps Engineer Homework
 
-This branch holds the answers for TaskD. The pipelines themselves live on
-sibling branches in the same repository:
+This repo contains my answers for the homework. Each task is on a separate branch:
 
-- `TaskB` → PipelineB Jenkinsfile (build doxygen HTML from RepoA)
-- `TaskC` → PipelineC Jenkinsfile (extends B, also runs the parser)
-- `TaskD` → this README
+- `TaskB` - Jenkinsfile for PipelineB
+- `TaskC` - Jenkinsfile for PipelineC
+- `TaskD` - this README
 
-The two helper repositories the pipelines clone:
+Other repos used by the pipelines:
 
-- **RepoA** — https://github.com/jenwitv-jpg/grpc (fork of `grpc/grpc`)
-- **RepoC** — https://github.com/jenwitv-jpg/doxygen-warnings-parser
+- RepoA: https://github.com/jenwitv-jpg/grpc (fork of `grpc/grpc`)
+- RepoC: https://github.com/jenwitv-jpg/doxygen-warnings-parser
 
-Jenkins itself I ran locally in Docker. The `Dockerfile` I used is based on
-`jenkins/jenkins:lts-jdk17` with `doxygen`, `graphviz`, `python3`, `pip` and
-`git` apt-installed on top, so every executor has the same toolchain
-without me having to configure tools per-job.
-
----
+I run Jenkins in Docker on my laptop. The image is based on
+`jenkins/jenkins:lts-jdk17` and I install `doxygen`, `python3`, `pip`,
+and `git` on top of it. So every build has the same tools available.
 
 ## How I tested the pipelines
 
-For each pipeline I went through the same loop: push the Jenkinsfile to its
-branch, point a Pipeline-from-SCM job at it, hit *Build Now*, then watch
-the Console Output stage by stage. If a stage failed I tweaked the
-Jenkinsfile, pushed again, and re-ran.
+For each pipeline, I do these steps:
 
-For **PipelineB** the success criteria was just "is `doc.tar.gz` archived
-on the build page and does it open as a doxygen HTML site". The artifact
-came out to about 93 MiB on the grpc fork, and `tar -tzf doc.tar.gz | head`
-showed a recognisable `html/index.html` plus the usual doxygen support
-files.
+1. Push the Jenkinsfile to the branch (TaskB or TaskC).
+2. Create a new "Pipeline" job in Jenkins. Choose "Pipeline script from SCM" and point to the branch.
+3. Click "Build Now".
+4. Open Console Output to see the log.
+5. After the build is done, check the artifacts on the build page.
 
-For **PipelineC** I checked three things on top of that:
+For PipelineB, I check that `doc.tar.gz` is created (around 93 MiB).
+I also extract it and open `html/index.html` in a browser to make sure
+doxygen worked correctly.
 
-- `doxygen-warnings.log` is non-empty. This one is easy to miss because
-  doxygen still exits 0 even if `WARN_LOGFILE` is misconfigured — you have
-  to actually look at the file, not at the return code.
-- `warnings.csv` starts with the literal header `Line,File,Message`.
-- The CSV row count is *less* than the raw log line count. That's the
-  proof the parser is filtering out noise rather than copy-pasting the
-  log into a CSV with three empty columns.
+For PipelineC, I check 3 things:
 
-I also re-ran each pipeline twice to confirm idempotence. Each run does
-`rm -rf repoA repoC` before cloning so the second build cannot accidentally
-inherit state from the first — important because `doxygen -g` will not
-overwrite an existing Doxyfile by default.
+- `doxygen-warnings.log` is not empty. This is important because
+  doxygen does not fail even if `WARN_LOGFILE` is wrong, so I have
+  to look at the file directly.
+- `warnings.csv` starts with `Line,File,Message`.
+- The CSV has fewer rows than the log file. This means the parser is
+  filtering noise correctly, not just copying the log.
 
----
+I also run each pipeline 2 times to make sure it works the same way
+every time. The pipeline does `rm -rf` at the start, so old files do
+not affect the new build.
 
-## How I tested RepoC (the python parser)
+## How I tested the python parser (RepoC)
 
-`parser.py` only depends on the standard library, so testing is just
-`pytest`. The test file (`tests/test_parser.py`) covers three layers:
+The parser uses only Python standard library. I wrote unit tests with
+`pytest`. The test file is in `tests/test_parser.py`.
 
-The regex itself, in isolation. There's a specific case for a Windows-style
-path with a drive letter, because `C:\repo\file.cpp:42:` contains two
-colons and a greedy regex would happily grab the wrong one. The lazy
-quantifier in the file-path group is what makes that case work, so I
-wanted a test that breaks if someone "simplifies" it later.
+The tests check:
 
-The negative cases — blank lines, banner lines, indented continuation
-text, doxygen-level messages with no file path — go through a parametrised
-test so each rejection shows up as its own line in the pytest output.
+- The regex matches a normal warning line.
+- The regex matches an error line (not just warning).
+- The regex does not match noise (empty line, general message, banner).
+- `parse_log` reads a file and returns only valid rows.
+- `write_csv` writes the correct header and rows.
 
-End-to-end: write a small fixture log file to `tmp_path`, run
-`parse_warnings` and `write_csv`, then read the CSV back. This also
-exercises the CSV escaping (one of the test rows contains a comma in the
-message, and the assertion checks that csv writer quoted it).
-
-To run them:
+To run the tests:
 
 ```bash
 cd RepoC
 pip install -r requirements-dev.txt
-pytest -v
+pytest
 ```
 
-As a final sanity check beyond the unit tests, I also ran the parser on
-the real `doxygen-warnings.log` produced by PipelineC and skimmed the
-output CSV in a spreadsheet. If the columns were misaligned or the regex
-were wrong, that would jump out visually in a way unit tests can miss.
+After unit tests, I also test the parser with the real warning log
+from PipelineC and check the CSV in a spreadsheet to make sure the
+columns are correct.
 
----
+## What is the advantage of LFS?
 
-## RepoA-doc contains binaries — what is the advantage of LFS?
+`doc.tar.gz` is around 93 MiB. If we commit this file directly in git,
+every clone has to download every old version of the file. After many
+builds, the repo size becomes very big.
 
-`doc.tar.gz` is ~93 MiB on a single build. If we committed every build's
-artifact straight into a git repository, two things hurt:
+Git LFS (Large File Storage) replaces the binary file in git with a
+small text pointer (just a hash and size). The real file is stored on
+a separate LFS server. When you clone, you only download the pointers.
+The real files are downloaded only when you need them.
 
-Git stores binaries inline in its object database, and every clone pulls
-every version of every binary forever. After ten builds the repo would be
-nearly a gigabyte to clone, even if you only need the latest doc. Worse,
-git's delta compression buys you almost nothing on already-compressed
-binaries (they look like noise to the deltifier), so each new version
-stacks rather than packs.
-
-Git LFS replaces the tracked binary in the working tree with a small text
-pointer — basically a hash and a size — and stores the actual blob on a
-separate LFS server. A clone only downloads the pointers; the blobs are
-fetched on demand. GitHub also bills LFS storage and bandwidth as a
-separate quota from the main repo, so heavy artifacts don't push the
-"normal" git operations into degraded territory.
+GitHub also counts LFS storage separately from the normal repo storage.
 
 Reference: https://git-lfs.com/
 
----
+## How to enable LFS for this repo
 
-## How to enable LFS on this repo (and easier alternatives)
-
-**The git way.** Install `git-lfs` first (`brew install git-lfs` on macOS,
-`apt install git-lfs` on Debian/Ubuntu, official installer on Windows),
-then in the repo:
+The git way:
 
 ```bash
-git lfs install                   # once per user account
-git lfs track "*.tar.gz"          # add patterns you want LFS-managed
+git lfs install
+git lfs track "*.tar.gz"
 git add .gitattributes
 git commit -m "track tar.gz with LFS"
 git push
 ```
 
-From there on, any new commit that adds a matching file routes through
-LFS automatically. Files that were already committed *before* you enabled
-LFS stay as ordinary git objects — to migrate them you need
+If the binary files are already in git history, you also need to
+migrate them:
 
 ```bash
 git lfs migrate import --include="*.tar.gz"
 ```
 
-which rewrites history, so coordinate with anyone else on the repo before
-running it.
+This rewrites git history. Be careful if other people share the repo.
 
 References:
+
 - https://git-lfs.com/
-- https://docs.github.com/en/repositories/working-with-files/managing-large-files/configuring-git-large-file-storage
+- https://docs.github.com/en/repositories/working-with-files/managing-large-files
 
-**The easier alternatives.** For *build artifacts* specifically, I would
-not reach for LFS in real life. A few options that are usually a better
-fit:
+## Easier alternatives
 
-The simplest is just don't commit the artifact at all. Jenkins already
-archives `doc.tar.gz` per build with build-number metadata and a
-retention policy — that's exactly what `archiveArtifacts` is for, and
-it's how the homework is set up. Anyone who needs the doc grabs it from
-the build page.
+For build artifacts, I think there are easier ways than LFS:
 
-If you want it pinned to a git ref, **GitHub Releases** lets you attach
-binaries to a tag. Release assets sit outside repo storage and are
-designed for shipping artifacts.
+1. **Do not commit the artifact at all.** Jenkins already saves
+   artifacts per build with retention policy. We can download from the
+   build page when we need the file.
 
-For larger scale or cross-host portability, **object storage** (S3, GCS,
-Azure Blob) with a versioned bucket is cheaper than LFS at any meaningful
-size and doesn't tie the artifact to a particular git host.
+2. **GitHub Releases.** If we want to attach the file to a tag, we can
+   use Releases. Release files are stored separately from the repo.
 
-LFS earns its keep when the binary genuinely belongs in the repo's
-history — a logo file, a checked-in third-party tool, test fixtures that
-must be byte-identical across clones. For CI build output, "store it
-somewhere else and link to it" is almost always the cleaner answer.
+3. **Object storage like AWS S3 or Google Cloud Storage.** This is
+   cheaper than LFS for big files and works with any git host.
+
+LFS is good when the binary really belongs in the repo, like logos or
+test fixtures. For build outputs, "store somewhere else and link to it"
+is usually better.
